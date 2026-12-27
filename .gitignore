@@ -1,0 +1,38 @@
+# Build output. bin/ is created by build.bat and build-linux.sh and holds only build products,
+# including extensionless Linux binaries that the patterns below would not catch.
+bin/
+*.exe
+*.dll
+*.lib
+*.exp
+*.pdb
+*.obj
+*.pyc
+*.vcxproj.user
+__pycache__/
+
+# Profiler captures. Exported experiment tables remain text; binary captures are regenerated.
+*.ncu-rep
+*.nsys-rep
+*.sqlite
+*.nbc
+*.nbi
+
+# Derived catalogues, truth caches, and baseline inputs. Truth generation is expensive;
+# preserve a validated cache when moving or cleaning a working copy.
+experiments/cache/
+
+# Experiment output from experiments/run_all.py: manifest, samples, and summary.
+experiments/results/
+
+# Third-party comparison build trees.
+third_party/conjunction_detection/*/build/
+
+# Large or generated catalogues. data/active_omm.bin and active_omm.json are tracked, being
+# the reference snapshot everything is measured against.
+data/omm_*.json
+data/*.npy
+
+# Portable benchmark package, assembled by packaging/package_portable.py from build output.
+dist/
+paper/build2/
