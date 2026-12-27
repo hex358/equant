@@ -37,7 +37,7 @@ Equant ищет опасные сближения спутников на вид
 
 Ошибка записи орбиты добавляется к порогу. Поэтому K1 и K2 отбрасывают пару, только если она не может сблизиться даже с учётом этой ошибки.
 
-Каталог можно проверить целиком ([`whole_catalogue.cpp`](src/screening/schedule/whole_catalogue.cpp)) или по блокам ([`blocked.cpp`](src/screening/schedule/blocked.cpp)). По блокам нужно меньше видеопамяти, а стадии K1–K3 те же самые.
+Каталог можно проверить целиком ([`whole_catalogue.cpp`](src/screening/schedule/whole_catalogue.cpp)) или по блокам ([`blocked.cpp`](src/screening/schedule/blocked.cpp)). По блокам нужно меньше видеопамяти, а стадии K1-K3 те же самые.
 
 ## Что где лежит
 
@@ -110,9 +110,9 @@ $env:VCVARS    = "C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Aux
 2. файл с эталоном или `none`, если нужен только замер времени
 3. срок в минутах
 4. порог сближения в километрах
-5. размер блока: `0` – весь каталог сразу, число – блоки такого размера, `-1` – подобрать по свободной видеопамяти
-6. `1` – не вести учёт для сверки с эталоном, иначе `0`
-7. `1` – прогреть видеокарту перед замером, иначе `0`
+5. размер блока: `0` - весь каталог сразу, число - блоки такого размера, `-1` - подобрать по свободной видеопамяти
+6. `1` - не вести учёт для сверки с эталоном, иначе `0`
+7. `1` - прогреть видеокарту перед замером, иначе `0`
 
 Ответ на RTX 3050 Ti Laptop:
 
@@ -240,8 +240,7 @@ cd screening_reproduction_linux
 
 ## Чужой код и данные
 
-- [SGP4](third_party/vallado) – D. Vallado, лицензия MIT
-- [simdjson](third_party/simdjson) – Apache 2.0
-- [Метод сетки](third_party/conjunction_detection) – C. Hellwig, CC BY 4.0, с изменениями
-- Каталог спутников – [CelesTrak](https://celestrak.org)
-- Карта Земли на картинке – NASA Blue Marble
+- [SGP4](third_party/vallado) - D. Vallado, лицензия MIT
+- [simdjson](third_party/simdjson) - Apache 2.0
+- [Метод сетки](third_party/conjunction_detection) - C. Hellwig, CC BY 4.0, с изменениями
+- Каталог спутников - [CelesTrak](https://celestrak.org)
