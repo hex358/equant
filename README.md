@@ -1,209 +1,247 @@
-# Conjunction screening pipeline
+<p align="center">
+  <img src="docs/equant.jpg" alt="E-QUANT">
+</p>
 
-This GPU conjunction pre-screening pipeline converts OMM
-orbital elements into analytic descriptors, prunes object pairs, emits candidate time windows,
-and confirms close-approach cycles. The verifier reports per-stage timings, work counts, and
-comparison against matching oracle truth.
+# Equant
 
-## Repository layout
+Equant ищет опасные сближения спутников на видеокарте. Он проверяет каждую пару каталога сразу на весь срок, без шагов по времени. Орбита записана как сумма нескольких кругов (ряд Фурье), поэтому границы расстояния между двумя спутниками считаются формулой.
 
-```text
-src/screening/               Screening library
-  types/                  Configuration, descriptors, stage records, and constants
-  math/                   Allocation-free orbital and screening mathematics
-  ingest/                 Catalogue decoding, SGP4 adaptation, and K0 initialization
-  stages/                 CUDA implementations of K0, K1, K2, and K3
-  schedule/               Whole-catalogue and memory-bounded execution schedules
-  api/                    Exported C interface
+На ноутбуке с RTX 3050 Ti все 118 млн пар каталога проверяются на сутки вперёд за **44 мс**.
 
-src/apps/                 Executable frontends
-  verify/                 Verification and benchmark driver
-  oracle/                 GPU ground-truth oracle
-  make_truth/             Truth generation
-  to_kepler_csv/          Baseline input conversion
-  catalogue_pack/         OMM JSON to binary catalogue (omm_to_bin)
-  route_census/           Routing causes and harmonic spectrum per object
-  implementation_census/  K1 tile, K3 arc-order and phase-precision measurements
-  pair_curve/             SGP4 separation of one pair over a time window
-  catalogue_positions/    Whole-catalogue positions at one instant
+Здесь код версии, поданной на IPDPS 2027.
 
-experiments/              Experiment driver and derived-input management
-  reproduce.py            Complete suite (see below); run_all.py runs one catalogue
-  generate_synthetic_omm.py  Builds the 2k-1024k catalogues from the active set
-  k2_pair_mirror.py       FP64 mirror of K2's arc emission for one pair
-  build_*.bat             Builds the paper's one-off tools (census, pair_curve, positions)
-                          and the ablation variants (build_ablation.bat, time_ablation.sh)
-paper/                    Paper source; figures/make_figures.py regenerates every figure,
-                          and EVAL_DATA.md records where each measured number comes from
-packaging/                Binary-catalogue and portable-package construction
-data/                     Source catalogues
-third_party/              Vallado SGP4, simdjson, and comparison implementation
-bin/                      Local build output
-dist/                     Portable build output
-```
+## Результаты
 
-The main data flow is:
+**Полнота.** На каталогах от 2 тысяч до 1 миллиона объектов и сроках от 1 до 7 суток Equant нашёл все 4,3 млрд пар, которые сближаются меньше чем на 5 км.
+
+**Скорость.** Сравнение с методом пространственной сетки ([Hellwig и др.](https://doi.org/10.5281/zenodo.7654304)), RTX 3090, срок 168 минут:
+
+| Объектов | Сетка | Equant | Быстрее |
+|---:|---:|---:|---:|
+| 2 000 | 97 мс | 3,4 мс | 28,7× |
+| 16 000 | 220 мс | 22 мс | 10,2× |
+| 128 000 | 4,5 с | 0,49 с | 9,3× |
+| 512 000 | 35,1 с | 6,4 с | 5,5× |
+| 1 024 000 | 142,9 с | 24,4 с | 5,9× |
+
+**Длинный срок.** На каталогах от 64 тысяч объектов проверка на неделю занимает примерно столько же, сколько три проверки на сутки.
+
+## Как это работает
+
+| Стадия | Что делает | Код |
+|---|---|---|
+| **K0** | Записывает каждую орбиту как сумму кругов и оценивает ошибку этой записи | [`k0_descriptor.cu`](src/screening/stages/k0_descriptor.cu) |
+| **K1** | Убирает пары, которые не могут встретиться ни в какой момент срока | [`k1_prune.cu`](src/screening/stages/k1_prune.cu) |
+| **K2** | Находит промежутки времени, когда пара может сблизиться | [`k2_emit.cu`](src/screening/stages/k2_emit.cu) |
+| **K3** | На каждом витке внутри этих промежутков считает наименьшее расстояние | [`k3_confirm.cu`](src/screening/stages/k3_confirm.cu) |
+
+Ошибка записи орбиты добавляется к порогу. Поэтому K1 и K2 отбрасывают пару, только если она не может сблизиться даже с учётом этой ошибки.
+
+Каталог можно проверить целиком ([`whole_catalogue.cpp`](src/screening/schedule/whole_catalogue.cpp)) или по блокам ([`blocked.cpp`](src/screening/schedule/blocked.cpp)). По блокам нужно меньше видеопамяти, а стадии K1–K3 те же самые.
+
+## Что где лежит
 
 ```text
-catalogue ingest
-    -> K0 harmonic descriptors
-    -> K1 pair pruning
-    -> K2 candidate-arc emission
-    -> K3 per-cycle confirmation
+src/screening/            библиотека
+  types/                  настройки, записи стадий, константы
+  math/                   математика орбит и отсева
+  ingest/                 чтение каталога, SGP4, подготовка K0
+  stages/                 ядра CUDA: K0, K1, K2, K3
+  schedule/               проверка целиком и по блокам
+  api/                    интерфейс на C
+
+src/apps/                 программы
+  verify/                 запуск, замеры и сверка с оракулом
+  oracle/                 оракул на видеокарте
+  make_truth/             расчёт эталонных сближений
+  catalogue_pack/         каталог из JSON в двоичный вид
+  to_kepler_csv/          каталог для метода сетки
+  route_census/           почему объект идёт мимо отсева
+  implementation_census/  замеры внутри K1 и K3
+  pair_curve/             расстояние одной пары во времени
+  catalogue_positions/    положения всех спутников в один момент
+
+experiments/              опыты из статьи
+packaging/                сборка архивов для другого компьютера
+data/                     каталог CelesTrak, 15 448 спутников
+third_party/              SGP4, simdjson, метод сетки
 ```
 
-`src/screening/schedule/whole_catalogue.cpp` processes the complete pair space with catalogue-wide
-queues. `src/screening/schedule/blocked.cpp` traverses radially ordered block pairs and reuses bounded
-queues, reducing peak device memory while invoking the same K1–K3 stage implementations.
+## Сборка
 
-## Requirements and build
+Нужны:
 
-- Windows with an NVIDIA GPU and driver
-- CUDA Toolkit; CUDA 13.2 was used for the reference build
-- MSVC x64 toolchain from Visual Studio 2022
-- Python 3 for experiment orchestration
+- Windows и видеокарта NVIDIA с драйвером
+- CUDA Toolkit (проверено на 13.2)
+- Visual Studio 2022 с C++ x64
+- Python 3 для опытов
 
-Set the CUDA installation and Visual Studio environment script before invoking `build.bat`:
+Укажите пути к CUDA и Visual Studio и соберите программу:
 
-```cmd
-set CUDA_PATH=C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v13.2
-set VCVARS=C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat
+```powershell
+$env:CUDA_PATH = "C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v13.2"
+$env:VCVARS    = "C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat"
+.\build.bat lts
 ```
 
-The default GPU target is `sm_86`. Override it when required:
+По умолчанию код собирается для карт RTX 30 (`sm_86`). Для RTX 40 перед сборкой задайте `$env:GPU_ARCH = "sm_89"`.
 
-```cmd
-set GPU_ARCH=sm_89
+| Команда | Что получится |
+|---|---|
+| `.\build.bat lts` | `bin\verify_lts.exe`, основная программа |
+| `.\build.bat k0` | `bin\k0.dll`, библиотека |
+| `.\build.bat oracle` | `bin\oracle.dll`, оракул |
+| `.\build.bat tools` | `omm_to_bin`, `make_truth`, `omm_to_kepler_csv`, `route_census` |
+| `.\build.bat baseline` | `bin\conjunction_detection_cli.exe`, метод сетки |
+| `.\build.bat portable` | `dist\screening_bench.exe`, работает без CUDA и Visual Studio |
+| `.\build.bat portable-all` | `dist\screening_reproduction.zip`, все опыты одним архивом |
+
+На Linux всё собирает одна команда: `bash build-linux.sh`.
+
+## Запуск
+
+```powershell
+.\bin\verify_lts.exe data\active_omm.bin none 1440 5.0 0 1 1
 ```
 
-Build targets:
+Аргументы по порядку:
 
-```cmd
-build.bat lts        REM bin\verify_lts.exe
-build.bat k0         REM bin\k0.dll
-build.bat oracle     REM bin\oracle.dll
-build.bat tools      REM bin\omm_to_bin.exe, make_truth.exe, and omm_to_kepler_csv.exe
-build.bat baseline   REM bin\conjunction_detection_cli.exe
-build.bat portable   REM dist\screening_bench.exe
-build.bat portable-all REM dist\screening_reproduction.zip
+1. каталог, `.bin` или `.json` в формате OMM
+2. файл с эталоном или `none`, если нужен только замер времени
+3. срок в минутах
+4. порог сближения в километрах
+5. размер блока: `0` – весь каталог сразу, число – блоки такого размера, `-1` – подобрать по свободной видеопамяти
+6. `1` – не вести учёт для сверки с эталоном, иначе `0`
+7. `1` – прогреть видеокарту перед замером, иначе `0`
+
+Ответ на RTX 3050 Ti Laptop:
+
+```text
+Timings
+ K0 Descriptor:   17.09 ms
+ K1 Prune     :    7.10 ms  (Survivors: 15863488)
+ K2 Emit      :   15.70 ms  (Arcs     : 2597174)
+ K3 Confirm   :    4.10 ms  (Records  : 200637)
+ Total Wall   :   43.99 ms
 ```
 
-### Note: double-single arithmetic and FMA contraction
+## Как повторить опыты
 
-The phase arithmetic in `src/screening/math/double_single.cuh` carries a value as a pair of FP32
-limbs. Its error-free transformations are exact only if every operation rounds exactly once, as
-written. nvcc contracts a multiply followed by an add into one FMA by default, and in these
-routines that fused the product into the following two-sum, which discarded the low limb. After a
-week, the reduced mean anomaly drifted by up to about 3e-5 rad, roughly 0.2 km along-track.
+Опыты повторяются на каталогах 16k и 32k, для них хватает ноутбука.
 
-Since commit `f8d6661` the device path uses `__fmul_rn`, `__fadd_rn` and `__fsub_rn`, which the
-compiler never contracts. The result no longer depends on build flags such as `--fmad`, and the
-phase matches FP64 to within the rounding of its FP32 result (at most 5 m). We compared builds
-from before and after the fix on the 2k–128k catalogues at 24 h and 168 h:
+**1. Соберите всё нужное:**
 
-- recall is unchanged: no false negatives in either build;
-- runtime shows no measurable difference;
-- K1 survivors and K2 arcs are bit-identical, and K3 output differs by at most 0.001%.
+```powershell
+.\build.bat lts
+.\build.bat oracle
+.\build.bat tools
+.\build.bat baseline
+```
 
-The RunPod results reported in the paper were measured with the build from before the fix.
+**2. Создайте каталоги.** Они получаются из `data\active_omm.json` и каждый раз одинаковые:
 
-## Reproduce all results
+```powershell
+foreach ($n in 16, 32) {
+  python experiments\generate_synthetic_omm.py --input data\active_omm.json --output "data\omm_${n}k.json" --size ($n * 1000)
+}
+```
 
-Run the following commands from the repository root:
+**3. Запустите опыты:**
 
-```cmd
-build.bat lts
-build.bat oracle
-build.bat tools
-build.bat baseline
+```powershell
+python experiments\reproduce.py --catalogues omm_16k,omm_32k --skip-profilers
+```
+
+Скрипт сам посчитает эталон, замерит время на сроках от 30 минут до 7 суток, сверит ответ с эталоном и сравнит скорость с методом сетки на 168 минутах. На ноутбуке с RTX 3050 Ti это занимает около 15 минут. На это время закройте другие программы, которые используют видеокарту.
+
+Чтобы снять ещё и профили Nsight, установите Nsight Compute и Nsight Systems и запустите так:
+
+```powershell
+python experiments\reproduce.py --catalogues omm_16k,omm_32k --profile-catalogues omm_16k
+```
+
+Результаты каждого запуска лежат в новой папке `experiments\results\<дата-время>\`:
+
+| Файл | Что внутри |
+|---|---|
+| `manifest.json` | компьютер, видеокарта, драйвер, контрольные суммы каталогов |
+| `plan.json` | какие опыты запускались |
+| `logs\` | полный вывод всех программ |
+| `raw\` | каждый замер отдельно и профили |
+| `summaries\` | готовые таблицы |
+
+Эталон сохраняется в `experiments\cache\` и второй раз не считается.
+
+### Один опыт отдельно
+
+```powershell
+python experiments\run_all.py --catalogue omm_16k --stage speed --horizons 1440 --repetitions 9
+python experiments\run_all.py --catalogue omm_16k --stage soundness --horizons 1440
+python experiments\run_all.py --catalogue omm_16k --stage pruning --horizons 1440
+python experiments\run_all.py --catalogue omm_16k --stage comparison --horizons 168
+```
+
+`speed` замеряет время, `soundness` ищет пропуски, `pruning` считает отсеянные пары, `comparison` сравнивает с методом сетки. Без `--catalogue` берётся настоящий каталог CelesTrak.
+
+### Большие каталоги
+
+> [!IMPORTANT]
+> Каталоги от 64k до 1024k требуют больших вычислительных ресурсов. Для миллиона объектов один только расчёт оракула занимает несколько часов. В статье эти опыты шли на RTX 3090 с 24 ГБ памяти.
+
+```powershell
+foreach ($n in 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024) {
+  python experiments\generate_synthetic_omm.py --input data\active_omm.json --output "data\omm_${n}k.json" --size ($n * 1000)
+}
 python experiments\reproduce.py
 ```
 
-`experiments/reproduce.py` is the single complete-suite entry point. It creates a new,
-timestamped results directory for every invocation and runs:
+Без аргументов `reproduce.py` проходит все десять каталогов, как в статье.
 
-- horizon scaling from 30 minutes through 7 days on every 2k–1024k catalogue;
-- catalogue scaling at 1440 minutes, taken from the same measurements;
-- baseline scaling at its 168-minute ceiling;
-- full Nsight Compute and Nsight Systems captures on 16k and 128k.
+## Перенос на другой компьютер
 
-Each `experiments/results/<timestamp>/` directory contains:
+### Только замер скорости
 
-- `manifest.json` — machine, GPU, driver, tools, catalogue hashes, and completion status
-- `plan.json` — fixed experiment matrix
-- `logs/` — complete stdout/stderr for every launched process
-- `raw/` — unaggregated run rows, timed samples, and profiler reports
-- `summaries/` — compact horizon, catalogue, and baseline tables
-
-`run_all.py` reuses derived inputs from `experiments/cache/`. A truth file is generated only when
-its catalogue, horizon, radius, and sampling-step cache entry is absent or invalid. Existing result
-directories are never overwritten.
-
-`experiments/run_all.py` remains the low-level runner for one catalogue and one or more horizons.
-Run a single component with `--stage`:
-
-```cmd
-python experiments\run_all.py --stage speed --horizons 1440 --repetitions 9
-python experiments\run_all.py --stage soundness --horizons 30
-python experiments\run_all.py --stage pruning --horizons 30
-```
-
-## Run the pipeline directly
-
-```cmd
-bin\verify_lts.exe data\active_omm.bin none 1440 5.0 0 0 1
-```
-
-Arguments, in order:
-
-1. catalogue path (`.bin` or OMM `.json`; truth generation uses the packed `.bin` form)
-2. truth path, or `none` for a timing-only run
-3. horizon in minutes
-4. screening radius in kilometres
-5. block size: `0` for one whole-catalogue block, positive for a fixed block size, `-1` for
-   device-memory-based sizing
-6. `1` to skip validation bookkeeping, otherwise `0`
-7. `1` to warm the complete pipeline before the measured pass, otherwise `0`
-
-## Optional reproduction paths
-
-Run the external baseline on the same derived input:
-
-```cmd
-python experiments\run_all.py --stage baseline --horizons 30 --baseline-exe C:\path\to\conjunction_detection_cli.exe
-```
-
-Build a self-contained speed package for another NVIDIA machine:
-
-```cmd
-build.bat portable
+```powershell
+.\build.bat portable
 python packaging\package_portable.py
 ```
 
-The package is written to `dist/screening_bench.zip` and contains the portable executable, source
-catalogue, launch script, and its runtime instructions.
+Получится `dist\screening_bench.zip`. На другом компьютере нужны только Windows и драйвер NVIDIA:
 
-Build a complete portable reproduction package, including regenerated truth, pruning analysis,
-the comparison baseline, and an embedded Python interpreter:
+1. распакуйте архив
+2. откройте папку `screening_bench`
+3. запустите `run.cmd`
 
-```cmd
-build.bat portable-all
+### Опыты на Linux
+
+Архив собирается после того, как опыты на 16k и 32k уже прошли: эталон берётся из `experiments\cache\`.
+
+```powershell
+python packaging\package_reproduction_linux.py --catalogues 16k,32k --build-on-target
 ```
 
-Extract `dist/screening_reproduction.zip` on the target machine and run `reproduce.cmd`. CUDA Toolkit,
-Visual Studio, the Visual C++ redistributable, and a system Python installation are not required;
-the target machine needs only Windows and a compatible NVIDIA driver.
-
-For an RTX 3090 Linux machine, build the runtime once under Linux or WSL and package it with the
-cached truth files:
+Скопируйте `dist\screening_reproduction_linux_16k_to_32k_build_on_target.tar.gz` на машину с Ubuntu 24.04, CUDA Toolkit и Python 3 и распакуйте:
 
 ```bash
-bash build-linux.sh
-python3 packaging/package_reproduction_linux.py
+tar -xzf screening_reproduction_linux_16k_to_32k_build_on_target.tar.gz
+cd screening_reproduction_linux
+./reproduce.sh --profile-catalogues omm_16k
 ```
 
-Upload `dist/screening_reproduction_linux_*.tar.gz` to an Ubuntu 24.04 RunPod, extract it, and run
-`./reproduce.sh`. The launcher installs the Nsight Systems and Nsight Compute command-line tools
-through apt when they are absent. Its first run requires root or sudo and network access. The bundle
-requires Python 3 and an NVIDIA driver; compilation and truth generation are not required on the
-target machine.
+При первом запуске скрипт соберёт программу и поставит Nsight, для этого нужны интернет и права `sudo`.
+
+### Все опыты на Windows
+
+```powershell
+.\build.bat portable-all
+```
+
+В архив входят все десять каталогов и эталоны к ним, поэтому сначала пройдите раздел «Большие каталоги». Готовый `dist\screening_reproduction.zip` распакуйте на другом компьютере и запустите `reproduce.cmd`. CUDA, Visual Studio и Python там не нужны.
+
+## Чужой код и данные
+
+- [SGP4](third_party/vallado) – D. Vallado, лицензия MIT
+- [simdjson](third_party/simdjson) – Apache 2.0
+- [Метод сетки](third_party/conjunction_detection) – C. Hellwig, CC BY 4.0, с изменениями
+- Каталог спутников – [CelesTrak](https://celestrak.org)
+- Карта Земли на картинке – NASA Blue Marble
