@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/equant.jpg" alt="E-QUANT">
+  <img src="docs/equant.jpg" alt="EQUANT">
 </p>
 
 # Equant
